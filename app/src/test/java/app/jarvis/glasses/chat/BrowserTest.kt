@@ -2,6 +2,7 @@ package app.jarvis.glasses.chat
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -66,7 +67,7 @@ class BrowserTest {
     hand.up(BrowserScreen.Point(5, 6))
     assertFalse(hand.held)
     runCurrent()
-    assertEquals(listOf(listOf("down"), listOf("up")), sent.map { it.types() })
+    assertEquals(listOf(listOf("down", "up")), sent.map { it.types() })
   }
 
   @Test
@@ -76,22 +77,23 @@ class BrowserTest {
     val arrived = CompletableDeferred<Unit>()
     val hand = BrowserHand(this, { if (sent.isEmpty()) arrived.await(); sent += it })
     hand.down(BrowserScreen.Point(0, 0))
+    advanceTimeBy(33)
     hand.move(BrowserScreen.Point(1, 0))
     hand.move(BrowserScreen.Point(2, 0))
-    hand.flush()
     hand.move(BrowserScreen.Point(3, 0))
     hand.up(BrowserScreen.Point(3, 0))
     runCurrent()
     assertTrue(sent.isEmpty())
     arrived.complete(Unit)
-    hand.settled()
-    assertEquals(listOf(listOf("down"), listOf("move", "move"), listOf("move", "up")), sent.map { it.types() })
+    assertTrue(hand.awaitChange(500))
+    runCurrent()
+    assertEquals(listOf(listOf("down"), listOf("move", "up")), sent.map { it.types() })
+    assertEquals(BrowserInput.mouse("move", BrowserScreen.Point(3, 0)), sent.last().first())
     // Nothing held, nothing gathered: a move with no finger down goes nowhere.
     hand.move(BrowserScreen.Point(9, 9))
-    hand.flush()
     hand.up(null)
     runCurrent()
-    assertEquals(3, sent.size)
+    assertEquals(2, sent.size)
   }
 
   @Test
@@ -99,6 +101,7 @@ class BrowserTest {
     val sent = ArrayList<List<JsonObject>>()
     val hand = BrowserHand(this, { sent += it })
     hand.down(BrowserScreen.Point(50, 50))
+    advanceTimeBy(33)
     hand.move(BrowserScreen.Point(60, 50))
     hand.cancel()
     hand.cancel()
@@ -108,14 +111,15 @@ class BrowserTest {
   }
 
   @Test
-  fun moreThanJarvisTakesAtOnceGoesAsSeveral() = runTest {
+  fun aDenseDragKeepsItsLatestMoveAndReleaseInOneRequest() = runTest {
     val sent = ArrayList<List<JsonObject>>()
     val hand = BrowserHand(this, { sent += it })
     hand.down(BrowserScreen.Point(0, 0))
     repeat(200) { hand.move(BrowserScreen.Point(it, 0)) }
     hand.up(BrowserScreen.Point(200, 0))
     runCurrent()
-    assertEquals(listOf(1, 80, 80, 41), sent.map { it.size })
+    assertEquals(listOf(listOf("down", "move", "up")), sent.map { it.types() })
+    assertEquals(BrowserInput.mouse("move", BrowserScreen.Point(199, 0)), sent.single()[1])
   }
 
   @Test
@@ -128,6 +132,31 @@ class BrowserTest {
     fail = false
     hand.send(listOf(BrowserInput.back))
     runCurrent()
-    assertEquals(listOf("The browser is not answering", ""), said)
+    assertEquals(listOf("The browser didn't confirm that input. Check the page before trying again.", ""), said)
+  }
+
+  @Test
+  fun unconfirmedTypingDoesNotSubmitQueuedEnter() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val sent = ArrayList<List<JsonObject>>()
+    val hand = BrowserHand(this, { sent += it; gate.await(); throw java.io.IOException() })
+    val text = BrowserInput.text("synthetic fixture")
+    hand.send(listOf(text))
+    hand.send(listOf(BrowserInput.key(BrowserInput.ENTER)))
+    assertFalse(hand.awaitChange(10))
+    gate.complete(Unit)
+    assertTrue(hand.awaitChange(500))
+    runCurrent()
+    assertEquals(listOf(listOf(text)), sent)
+  }
+
+  @Test
+  fun aPinchBeforeDownReachesChromeDoesNotClick() = runTest {
+    val sent = ArrayList<List<JsonObject>>()
+    val hand = BrowserHand(this, { sent += it })
+    hand.down(BrowserScreen.Point(15, 15))
+    hand.cancel()
+    advanceTimeBy(100)
+    assertTrue(sent.isEmpty())
   }
 }

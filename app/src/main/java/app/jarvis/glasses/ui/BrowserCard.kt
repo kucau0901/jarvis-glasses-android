@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -252,7 +253,7 @@ private fun rememberHand(hub: Hub): BrowserHand {
 
 /**
  * The picture, again and again while this is drawn and the app in front (GET /api/browser/screen):
- * each asked for once what was pressed has gone, so it shows what the press did. Nothing is fetched
+ * independent of input, with an immediate refresh once input arrives. Nothing is fetched
  * for a card scrolled away, closed, or behind another app.
  */
 @Composable
@@ -262,15 +263,16 @@ private fun Watch(hub: Hub, hand: BrowserHand) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       // Counted afresh each time the app comes back, as a camera's are.
       var failures = 0
+      var activeUntil = 0L
       BrowserCards.gaveUp = false
       while (failures < GIVE_UP) {
-        hand.flush()
-        hand.settled()
         try {
           val s = hub.browserScreen()
           val picture = withContext(Dispatchers.Default) { Base64.getDecoder().decode(s.jpeg).let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap() }
-          BrowserCards.screen = s
-          if (picture != null) BrowserCards.frame = picture
+          if (picture != null) {
+            BrowserCards.screen = s
+            BrowserCards.frame = picture
+          }
           BrowserCards.screenWhy = if (picture == null) "Jarvis sent no picture of the browser" else null
           failures = 0
         } catch (e: CancellationException) {
@@ -279,7 +281,10 @@ private fun Watch(hub: Hub, hand: BrowserHand) {
           failures++
           BrowserCards.screenWhy = e.message ?: "The browser's screen didn't come"
         }
-        delay(if (failures > 0) FAILED_MS else if (hand.held) DRAG_MS else SCREEN_MS)
+        if (failures > 0) delay(FAILED_MS)
+        else if (hand.awaitChange(if (hand.held || SystemClock.elapsedRealtime() < activeUntil) DRAG_MS else SCREEN_MS)) {
+          activeUntil = SystemClock.elapsedRealtime() + 1_000L
+        }
       }
       BrowserCards.gaveUp = true
     }
@@ -356,11 +361,10 @@ private fun Keys(hand: BrowserHand) {
   val h = Hark.colors
   var text by remember { mutableStateOf("") }
   var show by remember { mutableStateOf(false) }
-  val type = {
-    if (text.isNotEmpty()) {
-      hand.send(listOf(BrowserInput.text(text)))
-      text = ""
-    }
+  fun type(enter: Boolean = false) {
+    hand.send(listOfNotNull(text.takeIf { it.isNotEmpty() }?.let(BrowserInput::text),
+        if (enter) BrowserInput.key(BrowserInput.ENTER) else null))
+    text = ""
   }
   val wheel = { dy: Int -> BrowserCards.screen?.let { hand.send(listOf(BrowserInput.wheel(it.middle, dy))) } }
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -376,11 +380,11 @@ private fun Keys(hand: BrowserHand) {
           // Never learnt by the keyboard, shown or not.
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Send),
           // The keyboard's own Send is the page's Enter too, as on the web.
-          keyboardActions = KeyboardActions(onSend = { type(); hand.send(listOf(BrowserInput.key(BrowserInput.ENTER))) }),
+          keyboardActions = KeyboardActions(onSend = { type(enter = true) }),
           modifier = Modifier.fillMaxWidth(),
       )
     }
-    HarkButton("Send", solid = true, onClick = type)
+    HarkButton("Send", solid = true) { type() }
   }
   FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
     HarkButton(if (show) "Hide" else "Show", solid = false) { show = !show }
