@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -100,15 +101,19 @@ object BrowserInput {
 class BrowserHand(
     private val scope: CoroutineScope,
     private val post: suspend (List<JsonObject>) -> Unit,
+    private val sending: Mutex = Mutex(),
     private val said: (String) -> Unit = {},
 ) {
-  private val sending = Mutex()
+  private val down = JsonPrimitive("down")
+  private val up = JsonPrimitive("up")
   private var press: JsonObject? = null
   private var move: JsonObject? = null
   private var last: BrowserScreen.Point? = null
   private var gesture: Job? = null
   private var moving = false
   private var inputVersion = 0
+  private var closed = false
+  private var remoteHeld = false
   private val changes = Channel<Unit>(Channel.CONFLATED)
 
   /** Wake the picture immediately after an input request, without blocking in-flight capture. */
@@ -119,7 +124,7 @@ class BrowserHand(
     private set
 
   fun down(at: BrowserScreen.Point) {
-    if (held) return
+    if (closed || held) return
     held = true
     last = at
     press = BrowserInput.mouse("down", at)
@@ -169,19 +174,48 @@ class BrowserHand(
   /** [events] after everything sent before them; more than Jarvis takes at once go as several requests. */
   fun send(events: List<JsonObject>) = enqueue(events)
 
+  /** Drop unsent input on explicit close, but let an in-flight request finish before releasing. */
+  fun close() {
+    if (closed) return
+    closed = true
+    inputVersion++
+    held = false
+    gesture?.cancel()
+    taken()
+    scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sending.withLock { releaseRemote() } }
+  }
+
+  private suspend fun releaseRemote() {
+    if (!remoteHeld) return
+    remoteHeld = false
+    val corner = BrowserScreen.Point(0, 0)
+    try {
+      post(listOf(BrowserInput.mouse("move", corner), BrowserInput.mouse("up", corner)))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      // Cleanup is best-effort; do not retry against a potentially changed page.
+    }
+  }
+
   private fun enqueue(events: List<JsonObject>, finished: () -> Unit = {}) {
-    if (events.isEmpty()) return
+    if (closed || events.isEmpty()) return
     val version = inputVersion
     // Undispatched callers queue on the mutex in the order they came: it is fair.
     scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
       try {
         sending.withLock {
-          if (version != inputVersion) return@withLock
           for (some in events.chunked(BrowserInput.MOST)) {
+            if (version != inputVersion || closed) break
             try {
+              if (some.any { it["type"] == down }) remoteHeld = true
               post(some)
-              said("")
-              changes.trySend(Unit)
+              for (event in some) when (event["type"]) {
+                down -> remoteHeld = true
+                up -> remoteHeld = false
+                else -> Unit
+              }
+              if (!closed) { said(""); changes.trySend(Unit) }
             } catch (e: CancellationException) {
               throw e
             } catch (_: Exception) {
@@ -190,8 +224,11 @@ class BrowserHand(
               held = false
               gesture?.cancel()
               taken()
-              said("The browser didn't confirm that input. Check the page before trying again.")
-              changes.trySend(Unit)
+              if (!closed) {
+                said("The browser didn't confirm that input. Check the page before trying again.")
+                changes.trySend(Unit)
+                releaseRemote()
+              }
               break
             }
           }

@@ -41,7 +41,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,8 +74,11 @@ import app.jarvis.glasses.chat.BrowserScreen
 import app.jarvis.glasses.hub.Hub
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 /**
@@ -111,6 +113,25 @@ internal object BrowserCards {
   var again by mutableIntStateOf(0)
 
   private val known = HashSet<String>()
+  // Kept across card replacement, list scrolling and rotation. Explicit close retires the hand.
+  private val inputScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val inputGate = Mutex()
+  private var hand: BrowserHand? = null
+  private var handHub: Hub? = null
+
+  fun handFor(hub: Hub): BrowserHand {
+    if (handHub !== hub) {
+      clearHand()
+      handHub = hub
+    }
+    return hand ?: BrowserHand(inputScope, hub::browserInput, inputGate) { inputWhy = it }.also { hand = it }
+  }
+
+  private fun clearHand() {
+    hand?.close()
+    hand = null
+    handHub = null
+  }
 
   fun knows(key: String) = key in known
 
@@ -120,6 +141,7 @@ internal object BrowserCards {
   }
 
   fun open(key: String) {
+    clearHand()
     live = key
     screenWhy = null
     inputWhy = ""
@@ -128,6 +150,7 @@ internal object BrowserCards {
   }
 
   fun close() {
+    clearHand()
     live = null
     full = false
   }
@@ -246,10 +269,7 @@ internal fun BrowserFullScreen(hub: Hub) {
 private fun shape(): Float = BrowserCards.screen?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height } ?: SHAPE
 
 @Composable
-private fun rememberHand(hub: Hub): BrowserHand {
-  val scope = rememberCoroutineScope()
-  return remember(hub) { BrowserHand(scope, hub::browserInput) { BrowserCards.inputWhy = it } }
-}
+private fun rememberHand(hub: Hub): BrowserHand = BrowserCards.handFor(hub)
 
 /**
  * The picture, again and again while this is drawn and the app in front (GET /api/browser/screen):

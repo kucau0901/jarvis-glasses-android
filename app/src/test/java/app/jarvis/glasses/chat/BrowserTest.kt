@@ -126,7 +126,7 @@ class BrowserTest {
   fun whatJarvisSaysOfAFailureIsSaidAndClearedByTheNextThatGoes() = runTest {
     val said = ArrayList<String>()
     var fail = true
-    val hand = BrowserHand(this, { if (fail) throw java.io.IOException("The browser is not answering") }, { said += it })
+    val hand = BrowserHand(this, { if (fail) throw java.io.IOException("The browser is not answering") }) { said += it }
     hand.send(listOf(BrowserInput.back))
     runCurrent()
     fail = false
@@ -158,5 +158,36 @@ class BrowserTest {
     hand.cancel()
     advanceTimeBy(100)
     assertTrue(sent.isEmpty())
+  }
+
+  @Test
+  fun closeDropsUnsentTypingAndReleasesBeforeTheReplacementHandSends() = runTest {
+    val sent = ArrayList<List<JsonObject>>()
+    val gate = kotlinx.coroutines.sync.Mutex()
+    val held = CompletableDeferred<Unit>()
+    val old = BrowserHand(this, { sent += it; if (sent.size == 1) held.await() }, gate)
+    old.down(BrowserScreen.Point(50, 50))
+    advanceTimeBy(33)
+    old.send(listOf(BrowserInput.text("synthetic fixture")))
+    old.close()
+    BrowserHand(this, { sent += it }, gate).send(listOf(BrowserInput.back))
+    held.complete(Unit)
+    runCurrent()
+    assertEquals(listOf("down"), sent[0].types())
+    assertEquals(listOf("move", "up"), sent[1].types())
+    assertEquals(listOf(BrowserInput.back), sent[2])
+    assertEquals(3, sent.size)
+  }
+
+  @Test
+  fun uncertainPressGetsExactlyOneReleaseEvenIfCleanupFails() = runTest {
+    val sent = ArrayList<List<JsonObject>>()
+    val hand = BrowserHand(this, { sent += it; throw java.io.IOException() })
+    hand.down(BrowserScreen.Point(50, 50))
+    advanceTimeBy(33)
+    hand.up(BrowserScreen.Point(60, 60))
+    hand.close()
+    runCurrent()
+    assertEquals(listOf(listOf("down"), listOf("move", "up")), sent.map { it.types() })
   }
 }
