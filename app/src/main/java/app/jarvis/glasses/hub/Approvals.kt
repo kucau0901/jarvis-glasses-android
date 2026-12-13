@@ -106,9 +106,11 @@ fun Proposal.stateWords(): String {
   return said + standing + outcomeText
 }
 
-/** "5 h left", or "less than an hour left". */
+/** "5 h left", or "less than an hour left"; from two days, "6 days left", as the web says it. */
 fun hoursLeft(expires: Long, now: Long): String {
   val h = Math.round((expires - now) / 3_600_000.0)
+  // A card from their mail waits a week (Jarvis's lib/proposals.ts TASK_MS): in days, not "167 h".
+  if (h >= 48) return "${Math.round(h / 24.0)} days left"
   return if (h >= 1) "$h h left" else "less than an hour left"
 }
 
