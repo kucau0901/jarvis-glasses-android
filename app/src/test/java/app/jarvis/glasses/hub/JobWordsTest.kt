@@ -109,6 +109,9 @@ class JobWordsTest {
     assertEquals("Not suggested again.", Proposal("p1", "x", state = "declined", about = "a").stateWords())
     assertEquals("Its event was cancelled.", Proposal("p1", "x", state = "withdrawn", outcome = Outcome(false, "Its event was cancelled.")).stateWords())
     assertEquals("5 h left", hoursLeft(5 * 3_600_000L, 0))
+    assertEquals("47 h left", hoursLeft(47 * 3_600_000L, 0))
+    assertEquals("2 days left", hoursLeft(48 * 3_600_000L, 0))
+    assertEquals("7 days left", hoursLeft(167 * 3_600_000L, 0))
     assertEquals("less than an hour left", hoursLeft(1_000, 0))
   }
 
